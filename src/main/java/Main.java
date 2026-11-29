@@ -4,10 +4,20 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Collection;
+import java.util.List;
+import java.util.UUID;
 
 public class Main {
   private static final short API_VERSIONS = 18;
   private static final short DESCRIBE_TOPIC_PARTITIONS = 75;
+  private static final short UNKNOWN_TOPIC_OR_PARTITION = 3;
+
+  // 로컬에서 시험할 때는 -Dmetadata.log=<파일>로 바꿀 수 있다.
+  private static final Path METADATA_LOG = Path.of(System.getProperty("metadata.log",
+      "/tmp/kraft-combined-logs/__cluster_metadata-0/00000000000000000000.log"));
 
   public static void main(String[] args){
     System.err.println("Logs from your program will appear here!");
@@ -95,10 +105,13 @@ public class Main {
     return message;
   }
 
-  // 아직 토픽 정보를 읽지 않으므로, 모든 토픽을 "알 수 없는 토픽"으로 응답한다.
+  // 요청받은 토픽의 정보를 클러스터 메타데이터에서 찾아 응답한다.
   // COMPACT_ARRAY, COMPACT_STRING의 길이(실제 길이 + 1)는 unsigned varint인데,
-  // 여기서는 127 이하라고 보고 1바이트만 읽는다.
-  private static ByteArrayOutputStream describeTopicPartitions(byte[] request, int correlationId) {
+  // 여기서는 127 이하라고 보고 1바이트만 읽고 쓴다.
+  private static ByteArrayOutputStream describeTopicPartitions(byte[] request, int correlationId)
+      throws IOException {
+    ClusterMetadata metadata = ClusterMetadata.load(METADATA_LOG);
+
     // 요청 header v2: ... correlation_id(4~7) + client_id(INT16 길이 + 문자열) + TAG_BUFFER
     int offset = 8;
     short clientIdLength = ByteUtils.readInt16(request, offset);
@@ -119,13 +132,22 @@ public class Main {
 
     for (int i = 0; i < topicCount; i++) {
       int nameLength = request[offset++] - 1;
+      String topicName = new String(request, offset, nameLength, StandardCharsets.UTF_8);
 
-      ByteUtils.writeInt16(message, 3);       //   error_code: UNKNOWN_TOPIC_OR_PARTITION
+      UUID topicId = metadata.topicId(topicName); // 없는 토픽이면 null
+      boolean unknown = topicId == null;
+      Collection<ClusterMetadata.Partition> partitions =
+          unknown ? List.of() : metadata.partitionsOf(topicId);
+
+      ByteUtils.writeInt16(message, unknown ? UNKNOWN_TOPIC_OR_PARTITION : 0); // error_code
       ByteUtils.writeInt8(message, nameLength + 1);
       message.write(request, offset, nameLength); // topic_name: 요청 값을 그대로 돌려준다.
-      message.writeBytes(new byte[16]);       //   topic_id: 모두 0
+      ByteUtils.writeUuid(message, unknown ? new UUID(0, 0) : topicId);       // topic_id
       ByteUtils.writeInt8(message, 0);        //   is_internal: false
-      ByteUtils.writeInt8(message, 1);        //   partitions: 빈 배열
+      ByteUtils.writeInt8(message, partitions.size() + 1); // partitions 배열 길이
+      for (ClusterMetadata.Partition partition : partitions) {
+        writePartition(message, partition);
+      }
       ByteUtils.writeInt32(message, 0);       //   topic_authorized_operations
       ByteUtils.writeInt8(message, 0);        //   TAG_BUFFER (empty)
 
@@ -135,5 +157,26 @@ public class Main {
     ByteUtils.writeInt8(message, -1);         // next_cursor: null
     ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
     return message;
+  }
+
+  private static void writePartition(
+      ByteArrayOutputStream message, ClusterMetadata.Partition partition) {
+    ByteUtils.writeInt16(message, 0);                       // error_code
+    ByteUtils.writeInt32(message, partition.index());       // partition_index
+    ByteUtils.writeInt32(message, partition.leaderId());    // leader_id
+    ByteUtils.writeInt32(message, partition.leaderEpoch()); // leader_epoch
+    writeInt32Array(message, partition.replicas());         // replica_nodes
+    writeInt32Array(message, partition.isr());              // isr_nodes
+    ByteUtils.writeInt8(message, 1);                        // eligible_leader_replicas: 빈 배열
+    ByteUtils.writeInt8(message, 1);                        // last_known_elr: 빈 배열
+    ByteUtils.writeInt8(message, 1);                        // offline_replicas: 빈 배열
+    ByteUtils.writeInt8(message, 0);                        // TAG_BUFFER (empty)
+  }
+
+  private static void writeInt32Array(ByteArrayOutputStream message, List<Integer> values) {
+    ByteUtils.writeInt8(message, values.size() + 1);
+    for (int value : values) {
+      ByteUtils.writeInt32(message, value);
+    }
   }
 }

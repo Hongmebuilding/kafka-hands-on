@@ -1,4 +1,6 @@
 import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.util.UUID;
 
 /**
  * Kafka 프로토콜의 정수 타입(big-endian)을 읽고 쓰는 유틸.
@@ -32,5 +34,35 @@ public final class ByteUtils {
   public static void writeInt32(ByteArrayOutputStream out, int value) {
     writeInt16(out, value >> 16);
     writeInt16(out, value);
+  }
+
+  public static void writeUuid(ByteArrayOutputStream out, UUID value) {
+    writeInt64(out, value.getMostSignificantBits());
+    writeInt64(out, value.getLeastSignificantBits());
+  }
+
+  private static void writeInt64(ByteArrayOutputStream out, long value) {
+    writeInt32(out, (int) (value >> 32));
+    writeInt32(out, (int) value);
+  }
+
+  // unsigned varint: 한 바이트에 7비트씩, 낮은 자리부터 담는다.
+  // 최상위 비트가 1이면 다음 바이트가 이어진다.
+  public static int readUnsignedVarint(ByteBuffer buffer) {
+    int value = 0;
+    int shift = 0;
+    byte current;
+    do {
+      current = buffer.get();
+      value |= (current & 0x7F) << shift;
+      shift += 7;
+    } while (current < 0);
+    return value;
+  }
+
+  // signed varint(zigzag): 0, -1, 1, -2, ... 를 0, 1, 2, 3, ... 으로 저장한다.
+  public static int readVarint(ByteBuffer buffer) {
+    int raw = readUnsignedVarint(buffer);
+    return (raw >>> 1) ^ -(raw & 1);
   }
 }
