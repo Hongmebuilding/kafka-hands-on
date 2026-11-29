@@ -6,6 +6,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 
 public class Main {
+  private static final short API_VERSIONS = 18;
+  private static final short DESCRIBE_TOPIC_PARTITIONS = 75;
+
   public static void main(String[] args){
     System.err.println("Logs from your program will appear here!");
 
@@ -42,46 +45,19 @@ public class Main {
         }
 
         // 요청(message_size 제외): api_key(0~1) + api_version(2~3) + correlation_id(4~7)
+        short apiKey = ByteUtils.readInt16(request, 0);
         short apiVersion = ByteUtils.readInt16(request, 2);
         int correlationId = ByteUtils.readInt32(request, 4);
 
-        // 지원 범위: 0~4. 아니면 error_code 35 (UNSUPPORTED_VERSION)
-        short errorCode = (apiVersion >= 0 && apiVersion <= 4) ? (short) 0 : (short) 35;
-
-        // --- body 조립 ---
-        // 00 00 00 13   // message_size: 19
-        // ab cd ef 12   // correlation_id
-        // 00 00         // error_code: 0
-        // 02            // array length (1개 항목 + 1)
-        // 00 12         // api_key: 18
-        // 00 00         // min_version: 0
-        // 00 04         // max_version: 4
-        // 00            // TAG_BUFFER (빈 값)
-        // 00 00 00 00   // throttle_time_ms: 0
-        // 00            // TAG_BUFFER (빈 값)
-
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        ByteUtils.writeInt16(body, errorCode); // error_code
-        ByteUtils.writeInt8(body, 3);          // api_keys 배열 길이 = 실제 1개 + 1
-        
-        ByteUtils.writeInt16(body, 18);        //   api_key = 18 (ApiVersions)
-        ByteUtils.writeInt16(body, 0);         //   min_version
-        ByteUtils.writeInt16(body, 4);         //   max_version
-        ByteUtils.writeInt8(body, 0);          //   TAG_BUFFER (empty)
-
-        ByteUtils.writeInt16(body, 75);         // api_key = 75 (DescribeTopicPartitions)
-        ByteUtils.writeInt16(body, 0);         //   min_version
-        ByteUtils.writeInt16(body, 4);         //   max_version
-        ByteUtils.writeInt8(body, 0);          //   TAG_BUFFER (empty)
-
-        ByteUtils.writeInt32(body, 0);         // throttle_time_ms
-        ByteUtils.writeInt8(body, 0);          // TAG_BUFFER (empty)
+        // api_key에 따라 응답(header + body)을 만든다.
+        ByteArrayOutputStream message = (apiKey == DESCRIBE_TOPIC_PARTITIONS)
+            ? describeTopicPartitions(request, correlationId)
+            : apiVersions(apiVersion, correlationId);
 
         // --- 응답 조립: message_size + header + body ---
         ByteArrayOutputStream response = new ByteArrayOutputStream();
-        ByteUtils.writeInt32(response, Integer.BYTES + body.size()); // message_size
-        ByteUtils.writeInt32(response, correlationId);               // header: correlation_id
-        body.writeTo(response);                                      // body
+        ByteUtils.writeInt32(response, message.size()); // message_size
+        message.writeTo(response);                      // header + body
 
         response.writeTo(out);
         out.flush();
@@ -89,5 +65,75 @@ public class Main {
     } catch (IOException e) {
       System.out.println("IOException: " + e.getMessage());
     }
+  }
+
+  private static ByteArrayOutputStream apiVersions(short apiVersion, int correlationId) {
+    // 지원 범위: 0~4. 아니면 error_code 35 (UNSUPPORTED_VERSION)
+    short errorCode = (apiVersion >= 0 && apiVersion <= 4) ? (short) 0 : (short) 35;
+
+    ByteArrayOutputStream message = new ByteArrayOutputStream();
+
+    // --- header v0 ---
+    ByteUtils.writeInt32(message, correlationId);
+
+    // --- body ---
+    ByteUtils.writeInt16(message, errorCode); // error_code
+    ByteUtils.writeInt8(message, 3);          // api_keys 배열 길이 = 실제 2개 + 1
+
+    ByteUtils.writeInt16(message, API_VERSIONS);
+    ByteUtils.writeInt16(message, 0);         //   min_version
+    ByteUtils.writeInt16(message, 4);         //   max_version
+    ByteUtils.writeInt8(message, 0);          //   TAG_BUFFER (empty)
+
+    ByteUtils.writeInt16(message, DESCRIBE_TOPIC_PARTITIONS);
+    ByteUtils.writeInt16(message, 0);         //   min_version
+    ByteUtils.writeInt16(message, 0);         //   max_version
+    ByteUtils.writeInt8(message, 0);          //   TAG_BUFFER (empty)
+
+    ByteUtils.writeInt32(message, 0);         // throttle_time_ms
+    ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
+    return message;
+  }
+
+  // 아직 토픽 정보를 읽지 않으므로, 모든 토픽을 "알 수 없는 토픽"으로 응답한다.
+  // COMPACT_ARRAY, COMPACT_STRING의 길이(실제 길이 + 1)는 unsigned varint인데,
+  // 여기서는 127 이하라고 보고 1바이트만 읽는다.
+  private static ByteArrayOutputStream describeTopicPartitions(byte[] request, int correlationId) {
+    // 요청 header v2: ... correlation_id(4~7) + client_id(INT16 길이 + 문자열) + TAG_BUFFER
+    int offset = 8;
+    short clientIdLength = ByteUtils.readInt16(request, offset);
+    offset += Short.BYTES + Math.max(clientIdLength, 0); // client_id가 null이면 길이가 -1
+    offset += 1;                                         // TAG_BUFFER
+
+    ByteArrayOutputStream message = new ByteArrayOutputStream();
+
+    // --- header v1 ---
+    ByteUtils.writeInt32(message, correlationId);
+    ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
+
+    // --- body ---
+    ByteUtils.writeInt32(message, 0);         // throttle_time_ms
+
+    int topicCount = request[offset++] - 1;   // 요청의 topics 배열 길이
+    ByteUtils.writeInt8(message, topicCount + 1);
+
+    for (int i = 0; i < topicCount; i++) {
+      int nameLength = request[offset++] - 1;
+
+      ByteUtils.writeInt16(message, 3);       //   error_code: UNKNOWN_TOPIC_OR_PARTITION
+      ByteUtils.writeInt8(message, nameLength + 1);
+      message.write(request, offset, nameLength); // topic_name: 요청 값을 그대로 돌려준다.
+      message.writeBytes(new byte[16]);       //   topic_id: 모두 0
+      ByteUtils.writeInt8(message, 0);        //   is_internal: false
+      ByteUtils.writeInt8(message, 1);        //   partitions: 빈 배열
+      ByteUtils.writeInt32(message, 0);       //   topic_authorized_operations
+      ByteUtils.writeInt8(message, 0);        //   TAG_BUFFER (empty)
+
+      offset += nameLength + 1;               // 요청의 topic_name + TAG_BUFFER
+    }
+
+    ByteUtils.writeInt8(message, -1);         // next_cursor: null
+    ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
+    return message;
   }
 }
