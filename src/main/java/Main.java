@@ -62,11 +62,18 @@ public class Main {
 
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         ByteUtils.writeInt16(body, errorCode); // error_code
-        ByteUtils.writeInt8(body, 2);          // api_keys 배열 길이 = 실제 1개 + 1
+        ByteUtils.writeInt8(body, 3);          // api_keys 배열 길이 = 실제 1개 + 1
+        
         ByteUtils.writeInt16(body, 18);        //   api_key = 18 (ApiVersions)
         ByteUtils.writeInt16(body, 0);         //   min_version
         ByteUtils.writeInt16(body, 4);         //   max_version
         ByteUtils.writeInt8(body, 0);          //   TAG_BUFFER (empty)
+
+        ByteUtils.writeInt16(body, 75);         // api_key = 75 (DescribeTopicPartitions)
+        ByteUtils.writeInt16(body, 0);         //   min_version
+        ByteUtils.writeInt16(body, 4);         //   max_version
+        ByteUtils.writeInt8(body, 0);          //   TAG_BUFFER (empty)
+
         ByteUtils.writeInt32(body, 0);         // throttle_time_ms
         ByteUtils.writeInt8(body, 0);          // TAG_BUFFER (empty)
 
