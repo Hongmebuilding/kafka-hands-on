@@ -6,7 +6,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 
@@ -127,36 +129,50 @@ public class Main {
     // --- body ---
     ByteUtils.writeInt32(message, 0);         // throttle_time_ms
 
-    int topicCount = request[offset++] - 1;   // 요청의 topics 배열 길이
-    ByteUtils.writeInt8(message, topicCount + 1);
+    List<String> topicNames = readTopicNames(request, offset);
+    Collections.sort(topicNames);             // 응답의 topics는 이름의 알파벳 순서여야 한다.
 
-    for (int i = 0; i < topicCount; i++) {
-      int nameLength = request[offset++] - 1;
-      String topicName = new String(request, offset, nameLength, StandardCharsets.UTF_8);
-
-      UUID topicId = metadata.topicId(topicName); // 없는 토픽이면 null
-      boolean unknown = topicId == null;
-      Collection<ClusterMetadata.Partition> partitions =
-          unknown ? List.of() : metadata.partitionsOf(topicId);
-
-      ByteUtils.writeInt16(message, unknown ? UNKNOWN_TOPIC_OR_PARTITION : 0); // error_code
-      ByteUtils.writeInt8(message, nameLength + 1);
-      message.write(request, offset, nameLength); // topic_name: 요청 값을 그대로 돌려준다.
-      ByteUtils.writeUuid(message, unknown ? new UUID(0, 0) : topicId);       // topic_id
-      ByteUtils.writeInt8(message, 0);        //   is_internal: false
-      ByteUtils.writeInt8(message, partitions.size() + 1); // partitions 배열 길이
-      for (ClusterMetadata.Partition partition : partitions) {
-        writePartition(message, partition);
-      }
-      ByteUtils.writeInt32(message, 0);       //   topic_authorized_operations
-      ByteUtils.writeInt8(message, 0);        //   TAG_BUFFER (empty)
-
-      offset += nameLength + 1;               // 요청의 topic_name + TAG_BUFFER
+    ByteUtils.writeInt8(message, topicNames.size() + 1); // topics 배열 길이
+    for (String topicName : topicNames) {
+      writeTopic(message, topicName, metadata);
     }
 
     ByteUtils.writeInt8(message, -1);         // next_cursor: null
     ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
     return message;
+  }
+
+  // 요청의 topics 배열(offset부터 시작)에 담긴 토픽 이름을 요청 순서대로 읽는다.
+  private static List<String> readTopicNames(byte[] request, int offset) {
+    int topicCount = request[offset++] - 1;   // 요청의 topics 배열 길이
+    List<String> topicNames = new ArrayList<>();
+    for (int i = 0; i < topicCount; i++) {
+      int nameLength = request[offset++] - 1;
+      topicNames.add(new String(request, offset, nameLength, StandardCharsets.UTF_8));
+      offset += nameLength + 1;               // 요청의 topic_name + TAG_BUFFER
+    }
+    return topicNames;
+  }
+
+  private static void writeTopic(
+      ByteArrayOutputStream message, String topicName, ClusterMetadata metadata) {
+    UUID topicId = metadata.topicId(topicName); // 없는 토픽이면 null
+    boolean unknown = topicId == null;
+    Collection<ClusterMetadata.Partition> partitions =
+        unknown ? List.of() : metadata.partitionsOf(topicId);
+    byte[] name = topicName.getBytes(StandardCharsets.UTF_8);
+
+    ByteUtils.writeInt16(message, unknown ? UNKNOWN_TOPIC_OR_PARTITION : 0); // error_code
+    ByteUtils.writeInt8(message, name.length + 1);
+    message.writeBytes(name);                 // topic_name
+    ByteUtils.writeUuid(message, unknown ? new UUID(0, 0) : topicId); // topic_id
+    ByteUtils.writeInt8(message, 0);          // is_internal: false
+    ByteUtils.writeInt8(message, partitions.size() + 1); // partitions 배열 길이
+    for (ClusterMetadata.Partition partition : partitions) {
+      writePartition(message, partition);
+    }
+    ByteUtils.writeInt32(message, 0);         // topic_authorized_operations
+    ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
   }
 
   private static void writePartition(
