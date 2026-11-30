@@ -61,6 +61,12 @@ public final class ClusterMetadata {
     return null;
   }
 
+  // 없는 토픽(topicId가 null)이면 false
+  public boolean hasPartition(UUID topicId, int partitionIndex) {
+    TreeMap<Integer, Partition> found = partitions.get(topicId);
+    return found != null && found.containsKey(partitionIndex);
+  }
+
   public Collection<Partition> partitionsOf(UUID topicId) {
     TreeMap<Integer, Partition> found = partitions.get(topicId);
     return found == null ? List.of() : found.values();

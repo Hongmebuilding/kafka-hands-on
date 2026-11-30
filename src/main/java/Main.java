@@ -137,8 +137,12 @@ public class Main {
     return offset + 1;                                   // TAG_BUFFER
   }
 
-  // Produce v11 응답. 아직은 모든 토픽·파티션을 없는 것으로 보고 error_code 3을 돌려준다.
-  private static ByteArrayOutputStream produce(byte[] request, int correlationId) {
+  // Produce v11 응답. 클러스터 메타데이터에 있는 토픽·파티션이면 성공, 아니면 error_code 3.
+  // 아직 record는 저장하지 않는다.
+  private static ByteArrayOutputStream produce(byte[] request, int correlationId)
+      throws IOException {
+    ClusterMetadata metadata = ClusterMetadata.load(METADATA_LOG);
+
     int offset = bodyOffset(request);
     ByteBuffer body = ByteBuffer.wrap(request, offset, request.length - offset);
     ByteUtils.skipCompactBytes(body);         // transactional_id
@@ -155,7 +159,7 @@ public class Main {
     int topicCount = ByteUtils.readUnsignedVarint(body) - 1; // 요청의 topics 배열 길이
     ByteUtils.writeUnsignedVarint(message, topicCount + 1);  // responses 배열 길이
     for (int i = 0; i < topicCount; i++) {
-      writeProduceTopic(message, body);
+      writeProduceTopic(message, body, metadata);
     }
 
     ByteUtils.writeInt32(message, 0);         // throttle_time_ms (Fetch와 달리 배열 뒤에 온다)
@@ -164,8 +168,10 @@ public class Main {
   }
 
   // 요청에서 topic 하나를 읽고, 그에 대한 응답 항목을 쓴다.
-  private static void writeProduceTopic(ByteArrayOutputStream message, ByteBuffer request) {
+  private static void writeProduceTopic(
+      ByteArrayOutputStream message, ByteBuffer request, ClusterMetadata metadata) {
     String topicName = ByteUtils.readCompactString(request);
+    UUID topicId = metadata.topicId(topicName); // 없는 토픽이면 null
     int partitionCount = ByteUtils.readUnsignedVarint(request) - 1;
 
     ByteUtils.writeCompactString(message, topicName);
@@ -174,19 +180,20 @@ public class Main {
       int partitionIndex = request.getInt();
       ByteUtils.skipCompactBytes(request);    // records: 아직 저장하지 않는다.
       request.get();                          // 요청 partition의 TAG_BUFFER
-      writeProducePartition(message, partitionIndex, UNKNOWN_TOPIC_OR_PARTITION);
+      boolean exists = metadata.hasPartition(topicId, partitionIndex);
+      writeProducePartition(message, partitionIndex, exists);
     }
     request.get();                            // 요청 topic의 TAG_BUFFER
     ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
   }
 
   private static void writeProducePartition(
-      ByteArrayOutputStream message, int partitionIndex, short errorCode) {
+      ByteArrayOutputStream message, int partitionIndex, boolean exists) {
     ByteUtils.writeInt32(message, partitionIndex); // index
-    ByteUtils.writeInt16(message, errorCode);      // error_code
-    ByteUtils.writeInt64(message, -1);             // base_offset
+    ByteUtils.writeInt16(message, exists ? 0 : UNKNOWN_TOPIC_OR_PARTITION); // error_code
+    ByteUtils.writeInt64(message, exists ? 0 : -1); // base_offset
     ByteUtils.writeInt64(message, -1);             // log_append_time_ms
-    ByteUtils.writeInt64(message, -1);             // log_start_offset
+    ByteUtils.writeInt64(message, exists ? 0 : -1); // log_start_offset
     ByteUtils.writeInt8(message, 1);               // record_errors: 빈 배열
     ByteUtils.writeInt8(message, 0);               // error_message: null
     ByteUtils.writeInt8(message, 0);               // TAG_BUFFER (empty)
