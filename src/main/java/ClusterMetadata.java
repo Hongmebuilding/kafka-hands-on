@@ -52,8 +52,14 @@ public final class ClusterMetadata {
     return topicIds.get(topicName);
   }
 
-  public boolean hasTopic(UUID topicId) {
-    return topicIds.containsValue(topicId);
+  // 없는 토픽 ID면 null
+  public String topicName(UUID topicId) {
+    for (Map.Entry<String, UUID> topic : topicIds.entrySet()) {
+      if (topic.getValue().equals(topicId)) {
+        return topic.getKey();
+      }
+    }
+    return null;
   }
 
   public Collection<Partition> partitionsOf(UUID topicId) {

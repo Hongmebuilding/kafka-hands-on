@@ -66,6 +66,14 @@ public final class ByteUtils {
     return value;
   }
 
+  public static void writeUnsignedVarint(ByteArrayOutputStream out, int value) {
+    while ((value & ~0x7F) != 0) {        // 7비트에 다 담기지 않으면
+      writeInt8(out, value | 0x80);       // 낮은 7비트 + "다음 바이트 있음" 표시
+      value >>>= 7;
+    }
+    writeInt8(out, value);
+  }
+
   // signed varint(zigzag): 0, -1, 1, -2, ... 를 0, 1, 2, 3, ... 으로 저장한다.
   public static int readVarint(ByteBuffer buffer) {
     int raw = readUnsignedVarint(buffer);

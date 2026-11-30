@@ -6,6 +6,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -23,6 +24,9 @@ public class Main {
   // 로컬에서 시험할 때는 -Dmetadata.log=<파일>로 바꿀 수 있다.
   private static final Path METADATA_LOG = Path.of(System.getProperty("metadata.log",
       "/tmp/kraft-combined-logs/__cluster_metadata-0/00000000000000000000.log"));
+  // 파티션 로그가 있는 디렉터리. 로컬에서 시험할 때는 -Dlog.dir=<디렉터리>로 바꿀 수 있다.
+  private static final Path LOG_DIR =
+      Path.of(System.getProperty("log.dir", "/tmp/kraft-combined-logs"));
 
   public static void main(String[] args){
     System.err.println("Logs from your program will appear here!");
@@ -126,7 +130,8 @@ public class Main {
     return offset + 1;                                   // TAG_BUFFER
   }
 
-  // Fetch v16 응답. 요청한 토픽과 파티션마다 결과를 돌려준다. 아직 record는 읽지 않는다.
+  // Fetch v16 응답. 요청한 토픽과 파티션마다 로그 파일의 record batch를 돌려준다.
+  // fetch_offset은 아직 보지 않고 항상 파일 전체를 보낸다.
   private static ByteArrayOutputStream fetch(byte[] request, int correlationId)
       throws IOException {
     ClusterMetadata metadata = ClusterMetadata.load(METADATA_LOG);
@@ -159,9 +164,12 @@ public class Main {
 
   // 요청에서 topic 하나를 읽고, 그에 대한 응답 항목을 쓴다.
   private static void writeFetchTopic(
-      ByteArrayOutputStream message, ByteBuffer request, ClusterMetadata metadata) {
+      ByteArrayOutputStream message, ByteBuffer request, ClusterMetadata metadata)
+      throws IOException {
     UUID topicId = ByteUtils.readUuid(request);
-    short errorCode = metadata.hasTopic(topicId) ? 0 : UNKNOWN_TOPIC_ID;
+    String topicName = metadata.topicName(topicId); // 없는 토픽이면 null
+    boolean unknown = topicName == null;
+    short errorCode = unknown ? UNKNOWN_TOPIC_ID : 0;
     int partitionCount = ByteUtils.readUnsignedVarint(request) - 1;
 
     ByteUtils.writeUuid(message, topicId);
@@ -171,14 +179,22 @@ public class Main {
       // 나머지 29바이트는 건너뛴다: current_leader_epoch(4) fetch_offset(8)
       // last_fetched_epoch(4) log_start_offset(8) partition_max_bytes(4) TAG_BUFFER(1)
       request.position(request.position() + 29);
-      writeFetchPartition(message, partitionIndex, errorCode);
+      byte[] records = unknown ? new byte[0] : readRecords(topicName, partitionIndex);
+      writeFetchPartition(message, partitionIndex, errorCode, records);
     }
     request.get();                            // 요청 topic의 TAG_BUFFER
     ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
   }
 
+  // 파티션 로그 파일의 내용(record batch들)을 그대로 읽는다. 파일이 없으면 빈 배열.
+  private static byte[] readRecords(String topicName, int partitionIndex) throws IOException {
+    Path logFile = LOG_DIR.resolve(topicName + "-" + partitionIndex)
+        .resolve("00000000000000000000.log");
+    return Files.exists(logFile) ? Files.readAllBytes(logFile) : new byte[0];
+  }
+
   private static void writeFetchPartition(
-      ByteArrayOutputStream message, int partitionIndex, short errorCode) {
+      ByteArrayOutputStream message, int partitionIndex, short errorCode, byte[] records) {
     ByteUtils.writeInt32(message, partitionIndex); // partition_index
     ByteUtils.writeInt16(message, errorCode);      // error_code
     ByteUtils.writeInt64(message, 0);              // high_watermark
@@ -186,7 +202,9 @@ public class Main {
     ByteUtils.writeInt64(message, 0);              // log_start_offset
     ByteUtils.writeInt8(message, 1);               // aborted_transactions: 빈 배열
     ByteUtils.writeInt32(message, -1);             // preferred_read_replica: 없음
-    ByteUtils.writeInt8(message, 1);               // records: 비어 있음
+    // records: COMPACT_RECORDS = (바이트 수 + 1)을 unsigned varint로 쓰고, 이어서 내용
+    ByteUtils.writeUnsignedVarint(message, records.length + 1);
+    message.writeBytes(records);
     ByteUtils.writeInt8(message, 0);               // TAG_BUFFER (empty)
   }
 
