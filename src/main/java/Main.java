@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.UUID;
 
 public class Main {
+  private static final short FETCH = 1;
   private static final short API_VERSIONS = 18;
   private static final short DESCRIBE_TOPIC_PARTITIONS = 75;
   private static final short UNKNOWN_TOPIC_OR_PARTITION = 3;
@@ -90,7 +91,12 @@ public class Main {
 
     // --- body ---
     ByteUtils.writeInt16(message, errorCode); // error_code
-    ByteUtils.writeInt8(message, 3);          // api_keys 배열 길이 = 실제 2개 + 1
+    ByteUtils.writeInt8(message, 4);          // api_keys 배열 길이 = 실제 3개 + 1
+
+    ByteUtils.writeInt16(message, FETCH);
+    ByteUtils.writeInt16(message, 0);         //   min_version
+    ByteUtils.writeInt16(message, 16);        //   max_version
+    ByteUtils.writeInt8(message, 0);          //   TAG_BUFFER (empty)
 
     ByteUtils.writeInt16(message, API_VERSIONS);
     ByteUtils.writeInt16(message, 0);         //   min_version
