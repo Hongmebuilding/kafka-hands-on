@@ -95,6 +95,13 @@ public final class ByteUtils {
     buffer.position(buffer.position() + Math.max(length, 0));
   }
 
+  // COMPACT_RECORDS처럼 (길이 + 1)로 시작하는 값의 내용을 읽는다. null이면 빈 배열.
+  public static byte[] readCompactBytes(ByteBuffer buffer) {
+    byte[] bytes = new byte[Math.max(readUnsignedVarint(buffer) - 1, 0)];
+    buffer.get(bytes);
+    return bytes;
+  }
+
   // signed varint(zigzag): 0, -1, 1, -2, ... 를 0, 1, 2, 3, ... 으로 저장한다.
   public static int readVarint(ByteBuffer buffer) {
     int raw = readUnsignedVarint(buffer);

@@ -8,6 +8,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -137,8 +138,8 @@ public class Main {
     return offset + 1;                                   // TAG_BUFFER
   }
 
-  // Produce v11 응답. 클러스터 메타데이터에 있는 토픽·파티션이면 성공, 아니면 error_code 3.
-  // 아직 record는 저장하지 않는다.
+  // Produce v11 응답. 클러스터 메타데이터에 있는 토픽·파티션이면 record batch를 저장하고
+  // 성공을, 아니면 error_code 3을 돌려준다.
   private static ByteArrayOutputStream produce(byte[] request, int correlationId)
       throws IOException {
     ClusterMetadata metadata = ClusterMetadata.load(METADATA_LOG);
@@ -169,7 +170,8 @@ public class Main {
 
   // 요청에서 topic 하나를 읽고, 그에 대한 응답 항목을 쓴다.
   private static void writeProduceTopic(
-      ByteArrayOutputStream message, ByteBuffer request, ClusterMetadata metadata) {
+      ByteArrayOutputStream message, ByteBuffer request, ClusterMetadata metadata)
+      throws IOException {
     String topicName = ByteUtils.readCompactString(request);
     UUID topicId = metadata.topicId(topicName); // 없는 토픽이면 null
     int partitionCount = ByteUtils.readUnsignedVarint(request) - 1;
@@ -178,9 +180,12 @@ public class Main {
     ByteUtils.writeUnsignedVarint(message, partitionCount + 1); // partitions 배열 길이
     for (int i = 0; i < partitionCount; i++) {
       int partitionIndex = request.getInt();
-      ByteUtils.skipCompactBytes(request);    // records: 아직 저장하지 않는다.
+      byte[] records = ByteUtils.readCompactBytes(request);
       request.get();                          // 요청 partition의 TAG_BUFFER
       boolean exists = metadata.hasPartition(topicId, partitionIndex);
+      if (exists && records.length > 0) {
+        appendRecords(topicName, partitionIndex, records);
+      }
       writeProducePartition(message, partitionIndex, exists);
     }
     request.get();                            // 요청 topic의 TAG_BUFFER
@@ -255,11 +260,24 @@ public class Main {
     ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
   }
 
+  private static Path partitionLog(String topicName, int partitionIndex) {
+    return LOG_DIR.resolve(topicName + "-" + partitionIndex)
+        .resolve("00000000000000000000.log");
+  }
+
   // 파티션 로그 파일의 내용(record batch들)을 그대로 읽는다. 파일이 없으면 빈 배열.
   private static byte[] readRecords(String topicName, int partitionIndex) throws IOException {
-    Path logFile = LOG_DIR.resolve(topicName + "-" + partitionIndex)
-        .resolve("00000000000000000000.log");
+    Path logFile = partitionLog(topicName, partitionIndex);
     return Files.exists(logFile) ? Files.readAllBytes(logFile) : new byte[0];
+  }
+
+  // record batch를 파티션 로그 파일 끝에 그대로 덧붙인다. 파일과 디렉터리가 없으면 만든다.
+  // synchronized: 여러 클라이언트 스레드가 동시에 써서 batch가 섞이지 않게 한다.
+  private static synchronized void appendRecords(
+      String topicName, int partitionIndex, byte[] records) throws IOException {
+    Path logFile = partitionLog(topicName, partitionIndex);
+    Files.createDirectories(logFile.getParent());
+    Files.write(logFile, records, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
   }
 
   private static void writeFetchPartition(
