@@ -1,6 +1,5 @@
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -112,7 +111,7 @@ public final class ClusterMetadata {
     ByteUtils.readUnsignedVarint(value); // version
 
     if (type == TOPIC_RECORD) {
-      String name = readCompactString(value);
+      String name = ByteUtils.readCompactString(value);
       topicIds.put(name, ByteUtils.readUuid(value));
     } else if (type == PARTITION_RECORD) {
       readPartition(value);
@@ -132,12 +131,6 @@ public final class ClusterMetadata {
 
     partitions.computeIfAbsent(topicId, id -> new TreeMap<>())
         .put(index, new Partition(index, leaderId, leaderEpoch, replicas, isr));
-  }
-
-  private static String readCompactString(ByteBuffer buffer) {
-    byte[] bytes = new byte[ByteUtils.readUnsignedVarint(buffer) - 1]; // 길이 + 1로 저장됨
-    buffer.get(bytes);
-    return new String(bytes, StandardCharsets.UTF_8);
   }
 
   private static List<Integer> readInt32Array(ByteBuffer buffer) {

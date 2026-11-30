@@ -1,5 +1,6 @@
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 /**
@@ -72,6 +73,26 @@ public final class ByteUtils {
       value >>>= 7;
     }
     writeInt8(out, value);
+  }
+
+  // COMPACT_STRING = (바이트 수 + 1)을 unsigned varint로 쓰고, 이어서 UTF-8 내용
+  public static String readCompactString(ByteBuffer buffer) {
+    byte[] bytes = new byte[readUnsignedVarint(buffer) - 1];
+    buffer.get(bytes);
+    return new String(bytes, StandardCharsets.UTF_8);
+  }
+
+  public static void writeCompactString(ByteArrayOutputStream out, String value) {
+    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+    writeUnsignedVarint(out, bytes.length + 1);
+    out.writeBytes(bytes);
+  }
+
+  // COMPACT_NULLABLE_STRING, COMPACT_RECORDS처럼 (길이 + 1)로 시작하는 값을 건너뛴다.
+  // null이면 앞의 값이 0이고 내용이 없다.
+  public static void skipCompactBytes(ByteBuffer buffer) {
+    int length = readUnsignedVarint(buffer) - 1;
+    buffer.position(buffer.position() + Math.max(length, 0));
   }
 
   // signed varint(zigzag): 0, -1, 1, -2, ... 를 0, 1, 2, 3, ... 으로 저장한다.
