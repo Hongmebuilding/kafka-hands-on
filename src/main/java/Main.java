@@ -4,6 +4,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,6 +18,7 @@ public class Main {
   private static final short API_VERSIONS = 18;
   private static final short DESCRIBE_TOPIC_PARTITIONS = 75;
   private static final short UNKNOWN_TOPIC_OR_PARTITION = 3;
+  private static final short UNKNOWN_TOPIC_ID = 100;
 
   // 로컬에서 시험할 때는 -Dmetadata.log=<파일>로 바꿀 수 있다.
   private static final Path METADATA_LOG = Path.of(System.getProperty("metadata.log",
@@ -64,7 +66,7 @@ public class Main {
 
         // api_key에 따라 응답(header + body)을 만든다.
         ByteArrayOutputStream message = switch (apiKey) {
-          case FETCH -> fetch(correlationId);
+          case FETCH -> fetch(request, correlationId);
           case DESCRIBE_TOPIC_PARTITIONS -> describeTopicPartitions(request, correlationId);
           default -> apiVersions(apiVersion, correlationId);
         };
@@ -115,8 +117,25 @@ public class Main {
     return message;
   }
 
-  // Fetch v16 응답. 아직은 요청의 topics가 비어 있는 경우만 다루므로 요청 body를 읽지 않는다.
-  private static ByteArrayOutputStream fetch(int correlationId) {
+  // 요청 header v2: ... correlation_id(4~7) + client_id(INT16 길이 + 문자열) + TAG_BUFFER
+  // header 다음, 즉 body가 시작하는 위치를 돌려준다.
+  private static int bodyOffset(byte[] request) {
+    int offset = 8;
+    short clientIdLength = ByteUtils.readInt16(request, offset);
+    offset += Short.BYTES + Math.max(clientIdLength, 0); // client_id가 null이면 길이가 -1
+    return offset + 1;                                   // TAG_BUFFER
+  }
+
+  // Fetch v16 응답. 요청한 토픽과 파티션마다 결과를 돌려준다. 아직 record는 읽지 않는다.
+  private static ByteArrayOutputStream fetch(byte[] request, int correlationId)
+      throws IOException {
+    ClusterMetadata metadata = ClusterMetadata.load(METADATA_LOG);
+
+    // topics 앞의 고정 길이 필드(21바이트)는 쓰지 않으므로 건너뛴다.
+    // max_wait_ms(4) min_bytes(4) max_bytes(4) isolation_level(1) session_id(4) session_epoch(4)
+    int offset = bodyOffset(request) + 21;
+    ByteBuffer body = ByteBuffer.wrap(request, offset, request.length - offset);
+
     ByteArrayOutputStream message = new ByteArrayOutputStream();
 
     // --- header v1 ---
@@ -127,9 +146,48 @@ public class Main {
     ByteUtils.writeInt32(message, 0);         // throttle_time_ms
     ByteUtils.writeInt16(message, 0);         // error_code
     ByteUtils.writeInt32(message, 0);         // session_id: 0 = fetch session 없음
-    ByteUtils.writeInt8(message, 1);          // responses: 빈 배열
+
+    int topicCount = ByteUtils.readUnsignedVarint(body) - 1; // 요청의 topics 배열 길이
+    ByteUtils.writeInt8(message, topicCount + 1);            // responses 배열 길이
+    for (int i = 0; i < topicCount; i++) {
+      writeFetchTopic(message, body, metadata);
+    }
+
     ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
     return message;
+  }
+
+  // 요청에서 topic 하나를 읽고, 그에 대한 응답 항목을 쓴다.
+  private static void writeFetchTopic(
+      ByteArrayOutputStream message, ByteBuffer request, ClusterMetadata metadata) {
+    UUID topicId = ByteUtils.readUuid(request);
+    short errorCode = metadata.hasTopic(topicId) ? 0 : UNKNOWN_TOPIC_ID;
+    int partitionCount = ByteUtils.readUnsignedVarint(request) - 1;
+
+    ByteUtils.writeUuid(message, topicId);
+    ByteUtils.writeInt8(message, partitionCount + 1); // partitions 배열 길이
+    for (int i = 0; i < partitionCount; i++) {
+      int partitionIndex = request.getInt();
+      // 나머지 29바이트는 건너뛴다: current_leader_epoch(4) fetch_offset(8)
+      // last_fetched_epoch(4) log_start_offset(8) partition_max_bytes(4) TAG_BUFFER(1)
+      request.position(request.position() + 29);
+      writeFetchPartition(message, partitionIndex, errorCode);
+    }
+    request.get();                            // 요청 topic의 TAG_BUFFER
+    ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
+  }
+
+  private static void writeFetchPartition(
+      ByteArrayOutputStream message, int partitionIndex, short errorCode) {
+    ByteUtils.writeInt32(message, partitionIndex); // partition_index
+    ByteUtils.writeInt16(message, errorCode);      // error_code
+    ByteUtils.writeInt64(message, 0);              // high_watermark
+    ByteUtils.writeInt64(message, 0);              // last_stable_offset
+    ByteUtils.writeInt64(message, 0);              // log_start_offset
+    ByteUtils.writeInt8(message, 1);               // aborted_transactions: 빈 배열
+    ByteUtils.writeInt32(message, -1);             // preferred_read_replica: 없음
+    ByteUtils.writeInt8(message, 1);               // records: 비어 있음
+    ByteUtils.writeInt8(message, 0);               // TAG_BUFFER (empty)
   }
 
   // 요청받은 토픽의 정보를 클러스터 메타데이터에서 찾아 응답한다.
@@ -139,11 +197,7 @@ public class Main {
       throws IOException {
     ClusterMetadata metadata = ClusterMetadata.load(METADATA_LOG);
 
-    // 요청 header v2: ... correlation_id(4~7) + client_id(INT16 길이 + 문자열) + TAG_BUFFER
-    int offset = 8;
-    short clientIdLength = ByteUtils.readInt16(request, offset);
-    offset += Short.BYTES + Math.max(clientIdLength, 0); // client_id가 null이면 길이가 -1
-    offset += 1;                                         // TAG_BUFFER
+    int offset = bodyOffset(request);
 
     ByteArrayOutputStream message = new ByteArrayOutputStream();
 

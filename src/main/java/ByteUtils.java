@@ -41,9 +41,15 @@ public final class ByteUtils {
     writeInt64(out, value.getLeastSignificantBits());
   }
 
-  private static void writeInt64(ByteArrayOutputStream out, long value) {
+  public static void writeInt64(ByteArrayOutputStream out, long value) {
     writeInt32(out, (int) (value >> 32));
     writeInt32(out, (int) value);
+  }
+
+  public static UUID readUuid(ByteBuffer buffer) {
+    long mostSignificant = buffer.getLong();
+    long leastSignificant = buffer.getLong();
+    return new UUID(mostSignificant, leastSignificant);
   }
 
   // unsigned varint: 한 바이트에 7비트씩, 낮은 자리부터 담는다.

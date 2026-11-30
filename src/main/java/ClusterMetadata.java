@@ -52,6 +52,10 @@ public final class ClusterMetadata {
     return topicIds.get(topicName);
   }
 
+  public boolean hasTopic(UUID topicId) {
+    return topicIds.containsValue(topicId);
+  }
+
   public Collection<Partition> partitionsOf(UUID topicId) {
     TreeMap<Integer, Partition> found = partitions.get(topicId);
     return found == null ? List.of() : found.values();
@@ -103,7 +107,7 @@ public final class ClusterMetadata {
 
     if (type == TOPIC_RECORD) {
       String name = readCompactString(value);
-      topicIds.put(name, readUuid(value));
+      topicIds.put(name, ByteUtils.readUuid(value));
     } else if (type == PARTITION_RECORD) {
       readPartition(value);
     }
@@ -111,7 +115,7 @@ public final class ClusterMetadata {
 
   private void readPartition(ByteBuffer value) {
     int index = value.getInt();
-    UUID topicId = readUuid(value);
+    UUID topicId = ByteUtils.readUuid(value);
     List<Integer> replicas = readInt32Array(value);
     List<Integer> isr = readInt32Array(value);
     readInt32Array(value); // removing_replicas
@@ -128,12 +132,6 @@ public final class ClusterMetadata {
     byte[] bytes = new byte[ByteUtils.readUnsignedVarint(buffer) - 1]; // 길이 + 1로 저장됨
     buffer.get(bytes);
     return new String(bytes, StandardCharsets.UTF_8);
-  }
-
-  private static UUID readUuid(ByteBuffer buffer) {
-    long mostSignificant = buffer.getLong();
-    long leastSignificant = buffer.getLong();
-    return new UUID(mostSignificant, leastSignificant);
   }
 
   private static List<Integer> readInt32Array(ByteBuffer buffer) {
