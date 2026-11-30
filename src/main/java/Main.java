@@ -63,9 +63,11 @@ public class Main {
         int correlationId = ByteUtils.readInt32(request, 4);
 
         // api_key에 따라 응답(header + body)을 만든다.
-        ByteArrayOutputStream message = (apiKey == DESCRIBE_TOPIC_PARTITIONS)
-            ? describeTopicPartitions(request, correlationId)
-            : apiVersions(apiVersion, correlationId);
+        ByteArrayOutputStream message = switch (apiKey) {
+          case FETCH -> fetch(correlationId);
+          case DESCRIBE_TOPIC_PARTITIONS -> describeTopicPartitions(request, correlationId);
+          default -> apiVersions(apiVersion, correlationId);
+        };
 
         // --- 응답 조립: message_size + header + body ---
         ByteArrayOutputStream response = new ByteArrayOutputStream();
@@ -109,6 +111,23 @@ public class Main {
     ByteUtils.writeInt8(message, 0);          //   TAG_BUFFER (empty)
 
     ByteUtils.writeInt32(message, 0);         // throttle_time_ms
+    ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
+    return message;
+  }
+
+  // Fetch v16 응답. 아직은 요청의 topics가 비어 있는 경우만 다루므로 요청 body를 읽지 않는다.
+  private static ByteArrayOutputStream fetch(int correlationId) {
+    ByteArrayOutputStream message = new ByteArrayOutputStream();
+
+    // --- header v1 ---
+    ByteUtils.writeInt32(message, correlationId);
+    ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
+
+    // --- body ---
+    ByteUtils.writeInt32(message, 0);         // throttle_time_ms
+    ByteUtils.writeInt16(message, 0);         // error_code
+    ByteUtils.writeInt32(message, 0);         // session_id: 0 = fetch session 없음
+    ByteUtils.writeInt8(message, 1);          // responses: 빈 배열
     ByteUtils.writeInt8(message, 0);          // TAG_BUFFER (empty)
     return message;
   }
